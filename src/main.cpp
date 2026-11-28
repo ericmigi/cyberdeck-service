@@ -1,5 +1,6 @@
 #include "jni/uart_jni_bridge.hpp"
 #include "native_uart.hpp"
+#include "net_result_socket.hpp"
 
 extern "C" {
 #include "nanopb/pb_decode.h"
@@ -72,10 +73,11 @@ struct Opts {
     bool test_mode = false;
     bool native_uart = false;
     bool debug_input = false;
+    const char* net_result_socket = nullptr;
 };
 
 static void print_usage(const char* argv0) {
-    fprintf(stderr, "Usage: %s --uart=<path> --uinput=<path> [--jar=<path>] [--display=<path>] [--native-uart] [--debug-input] [--test]\n",
+    fprintf(stderr, "Usage: %s --uart=<path> --uinput=<path> [--jar=<path>] [--display=<path>] [--native-uart [--net-result-socket=<path>]] [--debug-input] [--test]\n",
         argv0);
 }
 
@@ -89,13 +91,14 @@ static Opts parse_argv(int argc, char** argv) {
         {"display", required_argument, nullptr, 'd'},
         {"test",    no_argument,       nullptr, 't'},
         {"native-uart", no_argument,   nullptr, 'n'},
+        {"net-result-socket", required_argument, nullptr, 'r'},
         {"debug-input", no_argument,   nullptr, 'D'},
         {"help",    no_argument,       nullptr, 'h'},
         {nullptr,   0,                 nullptr, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "u:i:j:d:tnDh", long_options, nullptr)) != -1) {
+    while ((opt = getopt_long(argc, argv, "u:i:j:d:r:tnDh", long_options, nullptr)) != -1) {
         switch (opt) {
             case 'u':
                 opts.uart_path = optarg;
@@ -115,6 +118,9 @@ static Opts parse_argv(int argc, char** argv) {
             case 'n':
                 opts.native_uart = true;
                 break;
+            case 'r':
+                opts.net_result_socket = optarg;
+                break;
             case 'D':
                 opts.debug_input = true;
                 break;
@@ -127,7 +133,7 @@ static Opts parse_argv(int argc, char** argv) {
         }
     }
 
-    if (!opts.uart_path || !opts.uinput_path) {
+    if (!opts.uart_path || !opts.uinput_path || (opts.net_result_socket && !opts.native_uart)) {
         print_usage(argv[0]);
         exit(1);
     }
@@ -1354,13 +1360,29 @@ int main(int argc, char** argv) {
             perror("Opening native PPoUART");
             return 1;
         }
+        cyberdeck::NetResultSocket results([&uart](const cyberdeck::NetResult& result) {
+            k230_K230ToNrf message = k230_K230ToNrf_init_zero;
+            message.which_msg = k230_K230ToNrf_net_result_tag;
+            auto& net = message.msg.net_result;
+            net.request_id = result.request_id;
+            net.http_status = result.http_status;
+            if (result.body.size() > sizeof(net.body.bytes)) return false;
+            net.body.size = static_cast<pb_size_t>(result.body.size());
+            std::copy(result.body.begin(), result.body.end(), net.body.bytes);
+            return send_k230_to_nrf(uart, message);
+        });
+        if (opts.net_result_socket && !results.listen_at(opts.net_result_socket)) {
+            perror("Opening net result socket");
+            return 1;
+        }
         // Poll UART and blocked signals on the same thread, keeping a single link owner.
         const timespec no_wait{};
         while (sigtimedwait(&g_sigmask, nullptr, &no_wait) < 0) {
-            if (!uart.poll_uart(50)) {
+            if (!uart.poll_uart(50, results.fd())) {
                 fprintf(stderr, "Native PPoUART closed or failed\n");
                 return 1;
             }
+            results.service(uart.verified());
         }
         if (uart.session_open()) send_disconnect(uart);
         return 0;

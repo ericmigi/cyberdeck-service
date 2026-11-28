@@ -3,6 +3,8 @@
 import os
 import select
 import signal
+import socket
+import stat
 import struct
 import subprocess
 import tempfile
@@ -49,10 +51,11 @@ class NativeUARTTest(unittest.TestCase):
         self.addCleanup(os.close, slave)
         self.events = Path(self.tmp.name) / "events"
         self.events.touch()
+        self.socket_path = str(Path(self.tmp.name) / "result.sock")
         executable = os.environ.get("CYBERDECK_DAEMON", "./cyberdeck_daemon")
         self.proc = subprocess.Popen(
             [executable, "--native-uart", "--test", "--uart", os.ttyname(slave),
-             "--uinput", str(self.events)],
+             "--uinput", str(self.events), "--net-result-socket", self.socket_path],
             # The mocked keymap tools must not modify the host VT.
             env={**os.environ, "STATE_DIRECTORY": self.tmp.name, "PATH": self.tmp.name},
             stderr=subprocess.DEVNULL,
@@ -105,6 +108,72 @@ class NativeUARTTest(unittest.TestCase):
         self.assertEqual(self.frame(), b"\x03\x01\x01")
         self.assertEqual(self.proc.wait(timeout=4), 0)
 
+
+    def result_client(self):
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(client.close)
+        client.bind(bytes([0]) + os.urandom(20))
+        client.settimeout(4)
+        until = time.monotonic() + 2
+        while not os.path.exists(self.socket_path):
+            if time.monotonic() >= until:
+                self.fail("result socket was not created")
+            time.sleep(.01)
+        self.assertEqual(stat.S_IMODE(os.stat(self.socket_path).st_mode), 0o600)
+        client.connect(self.socket_path)
+        return client
+
+    def test_net_result_queued_until_radio_ack_and_idempotent(self):
+        client = self.result_client()
+        # Protobuf expected bytes are independently constructed for this fixture.
+        body = bytes(range(192))
+        request = struct.pack("!IH", 123, 200) + body
+        client.send(request)
+        client.send(struct.pack("!IH", 123, 201))
+        self.assertEqual(client.recv(128), b"ERROR 123 id-conflict")
+        client.send(struct.pack("!IH", 124, 200))
+        self.assertEqual(client.recv(128), b"ERROR 124 busy")
+        self.handshake()
+        net = bytes.fromhex("08 7b 10 c8 01 1a c0 01") + body
+        wrapper = bytes.fromhex("12 c8 01") + net
+        self.assertEqual(self.frame(), b"\x08" + pp(0xcd00, wrapper))
+        self.assertFalse(select.select([client], [], [], .05)[0])
+        self.send(9)
+        self.assertEqual(client.recv(128), b"DELIVERED 123")
+        client.send(request)
+        self.assertEqual(client.recv(128), b"DELIVERED 123")
+        self.assertFalse(select.select([self.master], [], [], .05)[0])
+        client.send(request[:-1])
+        self.assertEqual(client.recv(128), b"ERROR 123 id-conflict")
+
+    def test_net_result_expires_when_no_radio_appears(self):
+        client = self.result_client()
+        client.send(struct.pack("!IH", 19, 502))
+        client.settimeout(35)
+        self.assertEqual(client.recv(128), b"ERROR 19 radio-timeout")
+
+    def test_net_result_retries_across_peer_reset_and_validates_limits(self):
+        client = self.result_client()
+        for data, expected in [
+            (b"xyz", b"ERROR 0 invalid-datagram"),
+            (struct.pack("!IH", 0, 200), b"ERROR 0 invalid-datagram"),
+            (struct.pack("!IH", 1, 99), b"ERROR 1 invalid-http-status"),
+            (struct.pack("!IH", 1, 600), b"ERROR 1 invalid-http-status"),
+            (struct.pack("!IH", 1, 200) + bytes(193), b"ERROR 1 invalid-datagram"),
+        ]:
+            client.send(data)
+            self.assertEqual(client.recv(128), expected)
+        self.handshake()
+        client.send(struct.pack("!IH", 42, 204))
+        expected = b"\x08" + pp(0xcd00, bytes.fromhex("12 07 08 2a 10 cc 01 1a 00"))
+        self.assertEqual(self.frame(), expected)
+        self.send(2, b"\x01")
+        self.assertEqual(self.frame(), b"\x03\x01\x01")
+        self.send(3, b"\x01\x01")
+        self.confirm_open()
+        self.assertEqual(self.frame(), expected)
+        self.send(9)
+        self.assertEqual(client.recv(128), b"DELIVERED 42")
 
     def test_silent_peer_recovers_after_idle(self):
         self.handshake()

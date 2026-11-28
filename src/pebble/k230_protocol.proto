@@ -93,7 +93,14 @@ message OverlayClearAll {}
 message K230ToNrf {
   oneof msg {
     Disconnect disconnect = 1;
+    NetResult net_result = 2;
   }
 }
 
 message Disconnect {}
+
+message NetResult {
+  required uint32 request_id = 1;
+  required uint32 http_status = 2;
+  required bytes body = 3;
+}

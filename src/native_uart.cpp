@@ -174,13 +174,13 @@ bool NativeUart::receive_packet(const Bytes& packet) {
     return true;
 }
 
-bool NativeUart::poll_uart(int timeout_ms) {
+bool NativeUart::poll_uart(int timeout_ms, int wake_fd) {
     if (!service_timer()) return false;
-    pollfd pfd{fd_, POLLIN, 0};
-    const int ready = poll(&pfd, 1, timeout_ms);
+    pollfd fds[] = {{fd_, POLLIN, 0}, {wake_fd, POLLIN, 0}};
+    const int ready = poll(fds, 2, timeout_ms);
     if (ready < 0) return errno == EINTR;
-    if (!ready) return true;
-    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+    if (!fds[0].revents) return true;
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
     uint8_t bytes[1024];
     const auto n = read(fd_, bytes, sizeof(bytes));
     if (n < 0) return errno == EINTR || errno == EAGAIN;

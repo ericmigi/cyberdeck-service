@@ -19,7 +19,8 @@ public:
     NativeUart& operator=(const NativeUart&) = delete;
 
     bool open_uart(const char* path);
-    bool poll_uart(int timeout_ms);
+    bool poll_uart(int timeout_ms, int wake_fd = -1);
+    bool verified() const { return verified_; }
     bool send_message_blocking(uint16_t endpoint, const Bytes& data);
     bool session_open() const { return state_ == State::Open; }
 

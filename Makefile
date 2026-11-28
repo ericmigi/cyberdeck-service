@@ -30,13 +30,16 @@ src/jni/uart_jni_bridge.o: src/jni/uart_jni_bridge.cpp src/jni/uart_jni_bridge.h
 	$(CXX) $(CPPFLAGS) $(JNI_CPPFLAGS) $(JNI_CXXFLAGS) -fPIC -c -o $@ $<
 
 
-src/main.o: src/main.cpp src/native_uart.hpp src/jni/uart_jni_bridge.hpp src/pebble/k230_protocol.pb.h
+src/main.o: src/main.cpp src/net_result_socket.hpp src/native_uart.hpp src/jni/uart_jni_bridge.hpp src/pebble/k230_protocol.pb.h
 	$(CXX) $(CPPFLAGS) $(JNI_CPPFLAGS) $(JNI_CXXFLAGS) -c -o $@ $<
 
 src/native_uart.o: src/native_uart.cpp src/native_uart.hpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
 
-cyberdeck_daemon: src/main.o src/native_uart.o src/jni/uart_jni_bridge.o $(PROTO_OBJS)
+src/net_result_socket.o: src/net_result_socket.cpp src/net_result_socket.hpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
+
+cyberdeck_daemon: src/main.o src/net_result_socket.o src/native_uart.o src/jni/uart_jni_bridge.o $(PROTO_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(JNI_LDFLAGS)
 
 src/jni_test_main.o: src/jni_test_main.cpp src/jni/uart_jni_bridge.hpp
