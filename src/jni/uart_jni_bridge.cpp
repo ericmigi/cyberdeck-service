@@ -37,17 +37,14 @@ UartJniBridge::UartJniBridge(const std::string& jar_path)
 
     // Create JVM
     JavaVMInitArgs vm_args{};
-    JavaVMOption options[2];
+    JavaVMOption options[1]{};
 
     // Set classpath
     std::string classpath = "-Djava.class.path=" + jar_path;
     options[0].optionString = const_cast<char*>(classpath.c_str());
 
-    // Enable verbose output for debugging
-    options[1].optionString = const_cast<char*>("-verbose:jni");
-
     vm_args.version = JNI_VERSION_1_8;
-    vm_args.nOptions = 2;
+    vm_args.nOptions = 1;
     vm_args.options = options;
     vm_args.ignoreUnrecognized = JNI_FALSE;
 

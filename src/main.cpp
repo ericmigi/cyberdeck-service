@@ -1,4 +1,5 @@
 #include "jni/uart_jni_bridge.hpp"
+#include "native_uart.hpp"
 
 extern "C" {
 #include "nanopb/pb_decode.h"
@@ -9,7 +10,9 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +28,7 @@ extern "C" {
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -66,10 +70,11 @@ struct Opts {
     const char* jar_path = "/tmp/libpebble3-jvm-fat.jar";
     const char* display_path = nullptr;
     bool test_mode = false;
+    bool native_uart = false;
 };
 
 static void print_usage(const char* argv0) {
-    fprintf(stderr, "Usage: %s --uart=<path> --uinput=<path> [--jar=<path>] [--display=<path>] [--test]\n",
+    fprintf(stderr, "Usage: %s --uart=<path> --uinput=<path> [--jar=<path>] [--display=<path>] [--native-uart] [--test]\n",
         argv0);
 }
 
@@ -82,12 +87,13 @@ static Opts parse_argv(int argc, char** argv) {
         {"jar",     required_argument, nullptr, 'j'},
         {"display", required_argument, nullptr, 'd'},
         {"test",    no_argument,       nullptr, 't'},
+        {"native-uart", no_argument,   nullptr, 'n'},
         {"help",    no_argument,       nullptr, 'h'},
         {nullptr,   0,                 nullptr, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "u:i:j:d:th", long_options, nullptr)) != -1) {
+    while ((opt = getopt_long(argc, argv, "u:i:j:d:tnh", long_options, nullptr)) != -1) {
         switch (opt) {
             case 'u':
                 opts.uart_path = optarg;
@@ -103,6 +109,9 @@ static Opts parse_argv(int argc, char** argv) {
                 break;
             case 't':
                 opts.test_mode = true;
+                break;
+            case 'n':
+                opts.native_uart = true;
                 break;
             case 'h':
                 print_usage(argv[0]);
@@ -172,7 +181,11 @@ public:
             return;
         }
         fprintf(stderr, "uinput: device created on fd %d\n", fd_);
-        usleep(200000);
+        ready_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    }
+
+    void wait_until_ready() const {
+        std::this_thread::sleep_until(ready_at_);
     }
 
     ~UInputDevice() {
@@ -185,7 +198,16 @@ public:
     UInputDevice(const UInputDevice&) = delete;
     UInputDevice& operator=(const UInputDevice&) = delete;
 
+    void release_session_keys() {
+        if (held_keys_.none()) return;
+        for (size_t code = 0; code < held_keys_.size(); ++code) {
+            if (held_keys_[code]) emit_key(static_cast<uint16_t>(code), 0);
+        }
+        emit_sync();
+    }
+
     void emit_key(uint16_t code, int32_t value) {
+        if (code <= KEY_MAX) held_keys_.set(code, value != 0);
         emit(EV_KEY, code, value);
     }
 
@@ -219,6 +241,9 @@ public:
     }
 
 private:
+    std::chrono::steady_clock::time_point ready_at_{};
+    std::bitset<KEY_MAX + 1> held_keys_;
+
     void emit(uint16_t type, uint16_t code, int32_t value) {
         if (fd_ < 0) {
             return;
@@ -1082,7 +1107,8 @@ static bool emit_utf8_entry_as_standard_key(UInputDevice& uinput, const CustomKe
     return true;
 }
 
-static bool send_k230_to_nrf(cyberdeck::UartJniBridge& bridge, const k230_K230ToNrf& msg) {
+template <typename Transport>
+static bool send_k230_to_nrf(Transport& bridge, const k230_K230ToNrf& msg) {
     uint8_t buf[k230_K230ToNrf_size];
     pb_ostream_t stream = pb_ostream_from_buffer(buf, sizeof(buf));
     if (!pb_encode(&stream, k230_K230ToNrf_fields, &msg)) {
@@ -1099,7 +1125,8 @@ static bool send_k230_to_nrf(cyberdeck::UartJniBridge& bridge, const k230_K230To
     return true;
 }
 
-static void send_disconnect(cyberdeck::UartJniBridge& bridge) {
+template <typename Transport>
+static void send_disconnect(Transport& bridge) {
     k230_K230ToNrf msg = k230_K230ToNrf_init_zero;
     msg.which_msg = k230_K230ToNrf_disconnect_tag;
     if (send_k230_to_nrf(bridge, msg)) {
@@ -1215,12 +1242,7 @@ int main(int argc, char** argv) {
     DisplayDevice display(opts.display_path);
     ConsoleKeymapManager keymaps;
 
-    fprintf(stderr, "Creating JNI bridge (JAR: %s)...\n", opts.jar_path);
-    cyberdeck::UartJniBridge bridge(opts.jar_path);
-
-    std::atomic_bool connected{false};
-
-    bridge.set_endpoint_callback([&uinput, &display, &keymaps](
+    auto handle_endpoint = [&uinput, &display, &keymaps](
         uint16_t endpoint, const std::vector<uint8_t>& data) {
         if (endpoint != K230_ENDPOINT) {
             fprintf(stderr, "Ignoring endpoint 0x%04x (%zu bytes)\n", endpoint, data.size());
@@ -1320,8 +1342,31 @@ int main(int argc, char** argv) {
                     static_cast<unsigned>(msg.which_msg));
                 break;
         }
-    });
+    };
 
+    if (opts.native_uart) {
+        cyberdeck::NativeUart uart(handle_endpoint, [&uinput] { uinput.release_session_keys(); });
+        uinput.wait_until_ready();
+        if (!uart.open_uart(opts.uart_path)) {
+            perror("Opening native PPoUART");
+            return 1;
+        }
+        // Poll UART and blocked signals on the same thread, keeping a single link owner.
+        const timespec no_wait{};
+        while (sigtimedwait(&g_sigmask, nullptr, &no_wait) < 0) {
+            if (!uart.poll_uart(50)) {
+                fprintf(stderr, "Native PPoUART closed or failed\n");
+                return 1;
+            }
+        }
+        if (uart.session_open()) send_disconnect(uart);
+        return 0;
+    }
+
+    fprintf(stderr, "Creating JNI bridge (JAR: %s)...\n", opts.jar_path);
+    std::atomic_bool connected{false};
+    cyberdeck::UartJniBridge bridge(opts.jar_path);
+    bridge.set_endpoint_callback(handle_endpoint);
     bridge.set_connected_callback([]() {
         fprintf(stderr, "UART connected, waiting for PPoG handshake...\n");
     });
@@ -1342,6 +1387,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Let uinput settle during JVM initialization before enabling input callbacks.
+    uinput.wait_until_ready();
     if (!bridge.connect()) {
         fprintf(stderr, "Failed to connect\n");
         return 1;
