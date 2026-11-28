@@ -34,7 +34,7 @@ public:
      *
      * @param jar_path Path to libpebble3-jvm-fat.jar
      */
-    explicit UartJniBridge(const std::string& jar_path);
+    explicit UartJniBridge(const std::string& jar_path, bool debug_input = false);
 
     /**
      * Destructor - cleans up JVM and resources.

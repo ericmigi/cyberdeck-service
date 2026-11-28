@@ -16,3 +16,8 @@ Build with the normal `make cyberdeck_daemon` target. On Linux, run
 `python3 tests/native_uart.py -v` to exercise the built daemon through a
 pseudo-terminal and inspect its emitted Linux input events. Set
 `CYBERDECK_DAEMON` to test a different executable.
+
+Normal operation records service status and failures. Input diagnostics require
+the explicit `--debug-input` switch, which logs actual keys, modifiers and JVM
+transport diagnostics. Use it only with synthetic input. The `--test` switch
+alone keeps the normal logging behavior.

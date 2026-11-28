@@ -71,10 +71,11 @@ struct Opts {
     const char* display_path = nullptr;
     bool test_mode = false;
     bool native_uart = false;
+    bool debug_input = false;
 };
 
 static void print_usage(const char* argv0) {
-    fprintf(stderr, "Usage: %s --uart=<path> --uinput=<path> [--jar=<path>] [--display=<path>] [--native-uart] [--test]\n",
+    fprintf(stderr, "Usage: %s --uart=<path> --uinput=<path> [--jar=<path>] [--display=<path>] [--native-uart] [--debug-input] [--test]\n",
         argv0);
 }
 
@@ -88,12 +89,13 @@ static Opts parse_argv(int argc, char** argv) {
         {"display", required_argument, nullptr, 'd'},
         {"test",    no_argument,       nullptr, 't'},
         {"native-uart", no_argument,   nullptr, 'n'},
+        {"debug-input", no_argument,   nullptr, 'D'},
         {"help",    no_argument,       nullptr, 'h'},
         {nullptr,   0,                 nullptr, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "u:i:j:d:tnh", long_options, nullptr)) != -1) {
+    while ((opt = getopt_long(argc, argv, "u:i:j:d:tnDh", long_options, nullptr)) != -1) {
         switch (opt) {
             case 'u':
                 opts.uart_path = optarg;
@@ -112,6 +114,9 @@ static Opts parse_argv(int argc, char** argv) {
                 break;
             case 'n':
                 opts.native_uart = true;
+                break;
+            case 'D':
+                opts.debug_input = true;
                 break;
             case 'h':
                 print_usage(argv[0]);
@@ -256,8 +261,7 @@ private:
         ev.value = value;
         ssize_t n = write(fd_, &ev, sizeof(ev));
         if (n < 0) {
-            fprintf(stderr, "uinput: write failed: %s (fd=%d type=%u code=%u value=%d)\n",
-                strerror(errno), fd_, type, code, value);
+            fprintf(stderr, "uinput: write failed: %s\n", strerror(errno));
         }
     }
 
@@ -1169,8 +1173,7 @@ static bool emit_formatted_keypress(UInputDevice& uinput, const ConsoleKeymapMan
         entry.has_value()) {
         if (keypress.control || keypress.alt) {
             fprintf(stderr,
-                "Formatted keypress unsupported with control/alt custom mapping: base=%u layer=%u\n",
-                keypress.base_keycode, static_cast<unsigned>(keypress.layer));
+                "Formatted keypress unsupported with custom mapping and modifiers\n");
             return false;
         }
 
@@ -1184,9 +1187,7 @@ static bool emit_formatted_keypress(UInputDevice& uinput, const ConsoleKeymapMan
         }
 
         fprintf(stderr,
-            "Formatted keypress requires console keymap: base=%u layer=%u reserved=%u\n",
-            keypress.base_keycode, static_cast<unsigned>(keypress.layer),
-            entry->reserved_keycode);
+            "Formatted keypress requires console keymap\n");
         return false;
     }
 
@@ -1196,8 +1197,7 @@ static bool emit_formatted_keypress(UInputDevice& uinput, const ConsoleKeymapMan
 
     if ((keypress.layer != k230_FormattedLayer_FORMATTED_LAYER_NONE) &&
         (keypress.layer != k230_FormattedLayer_FORMATTED_LAYER_SHIFT)) {
-        fprintf(stderr, "Formatted keypress unsupported without keymap entry: base=%u layer=%u\n",
-            keypress.base_keycode, static_cast<unsigned>(keypress.layer));
+        fprintf(stderr, "Formatted keypress has no supported keymap entry\n");
         return false;
     }
 
@@ -1242,7 +1242,7 @@ int main(int argc, char** argv) {
     DisplayDevice display(opts.display_path);
     ConsoleKeymapManager keymaps;
 
-    auto handle_endpoint = [&uinput, &display, &keymaps](
+    auto handle_endpoint = [&uinput, &display, &keymaps, debug_input = opts.debug_input](
         uint16_t endpoint, const std::vector<uint8_t>& data) {
         if (endpoint != K230_ENDPOINT) {
             fprintf(stderr, "Ignoring endpoint 0x%04x (%zu bytes)\n", endpoint, data.size());
@@ -1264,8 +1264,9 @@ int main(int argc, char** argv) {
         switch (msg.which_msg) {
             case k230_NrfToK230_keyboard_tag: {
                 const auto& kb = msg.msg.keyboard;
-                fprintf(stderr, "Keyboard %u %s\n", kb.keycode,
-                    kb.is_down ? "down" : "up");
+                if (debug_input) {
+                    fprintf(stderr, "Keyboard %u %s\n", kb.keycode, kb.is_down ? "down" : "up");
+                }
                 uinput.emit_key(static_cast<uint16_t>(kb.keycode),
                     kb.is_down ? 1 : 0);
                 uinput.emit_sync();
@@ -1274,9 +1275,11 @@ int main(int argc, char** argv) {
 
             case k230_NrfToK230_formatted_keypress_tag: {
                 const auto& keypress = msg.msg.formatted_keypress;
-                fprintf(stderr, "Formatted base=%u layer=%u ctrl=%u alt=%u\n",
-                    keypress.base_keycode, static_cast<unsigned>(keypress.layer),
-                    keypress.control, keypress.alt);
+                if (debug_input) {
+                    fprintf(stderr, "Formatted base=%u layer=%u ctrl=%u alt=%u\n",
+                        keypress.base_keycode, static_cast<unsigned>(keypress.layer),
+                        keypress.control, keypress.alt);
+                }
                 if (!emit_formatted_keypress(uinput, keymaps, keypress)) {
                     fprintf(stderr, "Formatted keypress dropped\n");
                 }
@@ -1285,7 +1288,7 @@ int main(int argc, char** argv) {
 
             case k230_NrfToK230_touchpad_tag: {
                 const auto& tp = msg.msg.touchpad;
-                fprintf(stderr, "Touchpad %d %d\n", tp.delta_x, tp.delta_y);
+                if (debug_input) fprintf(stderr, "Touchpad %d %d\n", tp.delta_x, tp.delta_y);
                 if (tp.delta_x != 0) {
                     uinput.emit_rel(REL_X, tp.delta_x);
                 }
@@ -1365,7 +1368,7 @@ int main(int argc, char** argv) {
 
     fprintf(stderr, "Creating JNI bridge (JAR: %s)...\n", opts.jar_path);
     std::atomic_bool connected{false};
-    cyberdeck::UartJniBridge bridge(opts.jar_path);
+    cyberdeck::UartJniBridge bridge(opts.jar_path, opts.debug_input);
     bridge.set_endpoint_callback(handle_endpoint);
     bridge.set_connected_callback([]() {
         fprintf(stderr, "UART connected, waiting for PPoG handshake...\n");

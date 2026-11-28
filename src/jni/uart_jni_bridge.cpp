@@ -28,11 +28,46 @@ struct UartJniBridge::Impl {
     ConnectionCallback disconnected_callback;
 
     std::string jar_path;
+    bool debug_input = false;
 };
 
-UartJniBridge::UartJniBridge(const std::string& jar_path)
+// The packaged Java protocol runner logs decoded packets and raw UART bytes to its
+// console. Keep native service status and failures on stderr while silencing Java's
+// two PrintStreams before loading the transport or accepting input.
+static bool quiet_java_console(JNIEnv* env) {
+    jclass system = env->FindClass("java/lang/System");
+    if (!system) return false;
+    jclass stream = env->FindClass("java/io/PrintStream");
+    if (!stream) return false;
+    auto constructor = env->GetMethodID(stream, "<init>", "(Ljava/lang/String;)V");
+    if (!constructor) return false;
+    jstring path = env->NewStringUTF("/dev/null");
+    if (!path) return false;
+    jobject sink = env->NewObject(stream, constructor, path);
+    if (!sink || env->ExceptionCheck()) return false;
+    for (const char* name : {"setOut", "setErr"}) {
+        auto setter = env->GetStaticMethodID(system, name, "(Ljava/io/PrintStream;)V");
+        if (!setter) return false;
+        env->CallStaticVoidMethod(system, setter, sink);
+        if (env->ExceptionCheck()) return false;
+    }
+    env->DeleteLocalRef(sink);
+    env->DeleteLocalRef(path);
+    env->DeleteLocalRef(stream);
+    env->DeleteLocalRef(system);
+    return true;
+}
+
+static void report_exception(JNIEnv* env, bool debug_input, const char* operation) {
+    std::cerr << "Java UART bridge failed during " << operation << std::endl;
+    if (debug_input) env->ExceptionDescribe();
+    env->ExceptionClear();
+}
+
+UartJniBridge::UartJniBridge(const std::string& jar_path, bool debug_input)
     : impl_(std::make_unique<Impl>()) {
     impl_->jar_path = jar_path;
+    impl_->debug_input = debug_input;
     g_bridge_instance = this;
 
     // Create JVM
@@ -71,6 +106,10 @@ UartJniBridge::UartJniBridge(const std::string& jar_path)
     jint result = create_jvm(&impl_->jvm, (void**)&impl_->env, &vm_args);
     if (result != JNI_OK) {
         throw std::runtime_error("Failed to create JVM");
+    }
+
+    if (!debug_input && !quiet_java_console(impl_->env)) {
+        throw std::runtime_error("Could not configure private Java UART logging");
     }
 
     // Find bridge class
@@ -173,8 +212,7 @@ bool UartJniBridge::init(const std::string& device_path) {
     impl_->env->DeleteLocalRef(jdevice_path);
 
     if (impl_->env->ExceptionCheck()) {
-        impl_->env->ExceptionDescribe();
-        impl_->env->ExceptionClear();
+        report_exception(impl_->env, impl_->debug_input, "initialization");
         return false;
     }
 
@@ -185,8 +223,7 @@ bool UartJniBridge::connect() {
     jboolean result = impl_->env->CallBooleanMethod(impl_->bridge_obj, impl_->connect_method);
 
     if (impl_->env->ExceptionCheck()) {
-        impl_->env->ExceptionDescribe();
-        impl_->env->ExceptionClear();
+        report_exception(impl_->env, impl_->debug_input, "connect");
         return false;
     }
 
@@ -197,8 +234,7 @@ void UartJniBridge::disconnect() {
     impl_->env->CallVoidMethod(impl_->bridge_obj, impl_->disconnect_method);
 
     if (impl_->env->ExceptionCheck()) {
-        impl_->env->ExceptionDescribe();
-        impl_->env->ExceptionClear();
+        report_exception(impl_->env, impl_->debug_input, "disconnect");
     }
 }
 
@@ -232,8 +268,7 @@ bool UartJniBridge::send_message(uint16_t endpoint, const std::vector<uint8_t>& 
 
     bool success = (result == JNI_TRUE);
     if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
-        env->ExceptionClear();
+        report_exception(env, impl_->debug_input, "send");
         success = false;
     }
 
@@ -271,8 +306,7 @@ bool UartJniBridge::send_message_blocking(uint16_t endpoint, const std::vector<u
 
     bool success = (result == JNI_TRUE);
     if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
-        env->ExceptionClear();
+        report_exception(env, impl_->debug_input, "send");
         success = false;
     }
 
