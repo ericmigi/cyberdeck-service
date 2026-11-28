@@ -1,13 +1,13 @@
 # Optional K230 native UART package
 
 This local riscv64 package adds the audited daemon from commit
-`1d2251042e39cf0e690514ed51f3b79bb5c9c84d` alongside the installed
+`e9dd4901bb58c6d00f7d29c825d3d66c499f6f2a` alongside the installed
 `cyberdeck-service`. Installation leaves the current unit, JAR and factory
 self-test in place. The package has no maintainer scripts.
 
 ## Enable or revert on Debian
 
-Install the add-on on the K230 with `sudo apt install ./cyberdeck-service-native_0.1+native.2-1_riscv64.deb`.
+Install the add-on on the K230 with `sudo apt install ./cyberdeck-service-native_0.1+native.3-1_riscv64.deb`.
 To use the native backend on its next service start, run:
 
 ```sh
@@ -22,6 +22,11 @@ Restart `cyberdeck-service.service` when a brief interruption to nRF input is ac
 This version keeps raw and formatted key contents out of normal logs. Use
 `--debug-input` only with synthetic keys. The factory JVM executable belongs
 to the original base package and has its own logging behavior.
+The packaged override also creates the root-only datagram socket
+`/run/cyberdeck-service/net-result.sock`. Bind a Unix datagram client, send a
+big-endian uint32 request ID and uint16 HTTP status followed by up to 192
+body bytes, and await `DELIVERED <id>` or `ERROR <id> <reason>`. IDs must be
+nonzero, and HTTP status must be 100–599. Delivery confirms a PPoUART ACK.
 A ready session produces `PPoG session opened, ready` after an nRF ACK. To revert:
 
 ```sh
@@ -50,4 +55,4 @@ make -Bj4 cyberdeck_daemon JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64 CC=riscv
 sha256sum cyberdeck_daemon
 ```
 
-The tested ELF SHA-256 is `acae1051b052847a3fda3973fa0385a1141e1dfc3940801d4a5e3914ca54eb2d`.
+The tested ELF SHA-256 is `ae25ae6de373c5ba040bdce9611a4b3079e40dac1c64b61e1a3c377213762009`.

@@ -8,15 +8,15 @@ fi
 elf=$1
 out=$2
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-expected=acae1051b052847a3fda3973fa0385a1141e1dfc3940801d4a5e3914ca54eb2d
+expected=ae25ae6de373c5ba040bdce9611a4b3079e40dac1c64b61e1a3c377213762009
 printf '%s  %s\n' "$expected" "$elf" | sha256sum --check --status || {
-    echo 'The supplied file does not match the tested 1d22510 RISC-V daemon.' >&2
+    echo 'The supplied file does not match the tested e9dd490 RISC-V daemon.' >&2
     exit 1
 }
 
-export SOURCE_DATE_EPOCH=1795845202
+export SOURCE_DATE_EPOCH=1795845596
 name=cyberdeck-service-native
-version=0.1+native.2-1
+version=0.1+native.3-1
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 install -Dm755 "$elf" "$root/usr/lib/$name/cyberdeck_daemon"
