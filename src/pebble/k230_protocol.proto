@@ -17,6 +17,7 @@ message NrfToK230 {
     OverlayClear overlay_clear = 9;
     OverlayRemove overlay_remove = 10;
     OverlayClearAll overlay_clear_all = 11;
+    WatchStatus watch_status = 12;
   }
 }
 
@@ -88,6 +89,20 @@ message OverlayRemove {
 }
 
 message OverlayClearAll {}
+
+// Sent when the link opens and when any of it changes. What the watch does not know is left out.
+message WatchStatus {
+  optional uint32 utc_time = 1;
+  // Name in the tz database, e.g. Europe/Paris
+  optional string timezone = 2;
+  optional uint32 battery_percent = 3;
+  // The charger cable is connected
+  optional bool plugged_in = 4;
+  // Of the terminal: 0 small, 1 normal, 2 large, 3 extra large
+  optional uint32 text_size = 5;
+  // Sign in on the K230's own screen without a password
+  optional bool auto_sign_in = 6;
+}
 
 // K230 - nRF messages
 message K230ToNrf {

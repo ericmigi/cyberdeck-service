@@ -1,2 +1,3 @@
 k230.OverlayChunk.pixels max_size:896
 k230.NetResult.body max_size:192
+k230.WatchStatus.timezone max_size:32

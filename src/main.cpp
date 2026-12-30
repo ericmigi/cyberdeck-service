@@ -1223,6 +1223,31 @@ static bool emit_formatted_keypress(UInputDevice& uinput, const ConsoleKeymapMan
 }
 
 // Signal mask for SIGINT/SIGTERM — used with sigtimedwait()
+// For cyberdeck-watch-status.service, which applies it, and `battery`. Replaced whole, so that a
+// reader never sees half of it.
+static void write_watch_status(const k230_WatchStatus& status) {
+    static constexpr const char *kFile = "/run/cyberdeck-service/watch-status";
+    const std::string next = std::string(kFile) + ".new";
+    std::ofstream file(next);
+    if (status.has_utc_time) {
+        // As the time Linux started, which stays right when its clock is set
+        timespec up{};
+        clock_gettime(CLOCK_BOOTTIME, &up);
+        file << "BOOTED_AT=" << status.utc_time - up.tv_sec << '\n';
+    }
+    // It may come from the phone, and must not add lines
+    if (status.has_timezone && !strpbrk(status.timezone, "\r\n"))
+        file << "TIMEZONE=" << status.timezone << '\n';
+    if (status.has_battery_percent) file << "BATTERY=" << status.battery_percent << '\n';
+    if (status.has_plugged_in) file << "PLUGGED=" << status.plugged_in << '\n';
+    if (status.has_text_size) file << "TEXT_SIZE=" << status.text_size << '\n';
+    if (status.has_auto_sign_in) file << "AUTO_SIGN_IN=" << status.auto_sign_in << '\n';
+    file.close();
+    if (!file || rename(next.c_str(), kFile) != 0) {
+        fprintf(stderr, "Cannot write %s: %s\n", kFile, strerror(errno));
+    }
+}
+
 static sigset_t g_sigmask;
 
 static bool check_signal() {
@@ -1344,6 +1369,10 @@ int main(int argc, char** argv) {
 
             case k230_NrfToK230_overlay_clear_all_tag:
                 display.clear_all_overlays();
+                break;
+
+            case k230_NrfToK230_watch_status_tag:
+                write_watch_status(msg.msg.watch_status);
                 break;
 
             default:
