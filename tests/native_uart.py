@@ -47,6 +47,7 @@ class NativeUARTTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.master, slave = os.openpty()
+        self.slave = slave
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, slave)
         self.events = Path(self.tmp.name) / "events"
@@ -145,6 +146,29 @@ class NativeUARTTest(unittest.TestCase):
         self.assertFalse(select.select([self.master], [], [], .05)[0])
         client.send(request[:-1])
         self.assertEqual(client.recv(128), b"ERROR 123 id-conflict")
+
+    def test_net_result_send_timeout_restarts_the_link(self):
+        client = self.result_client()
+        self.handshake()
+        # Fill the daemon's side of the UART so that its next write times out.
+        # The kernel moves queued bytes on in the background, which makes room again for a while.
+        os.set_blocking(self.slave, False)
+        for size in (4096, 1):
+            full = 0
+            while full < 5:
+                try:
+                    os.write(self.slave, b"\x01" * size)
+                    full = 0
+                except BlockingIOError:
+                    full += 1
+                    time.sleep(.01)
+        client.send(struct.pack("!IH", 7, 200))
+        time.sleep(.7)
+        os.set_blocking(self.master, False)
+        with self.assertRaises(BlockingIOError):
+            while True:
+                os.read(self.master, 65536)
+        self.assertEqual(self.frame(), b"\x02\x01")
 
     def test_net_result_expires_when_no_radio_appears(self):
         client = self.result_client()

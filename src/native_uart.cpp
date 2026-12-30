@@ -198,6 +198,12 @@ bool NativeUart::poll_uart(int timeout_ms, int wake_fd) {
     return true;
 }
 
+// A pending ACK without a probe stops the idle probes, so a failed send starts the link over.
+bool NativeUart::abandon() {
+    reset();
+    return false;
+}
+
 bool NativeUart::send_message_blocking(uint16_t endpoint, const Bytes& data) {
     if (!session_open() || data.size() > UINT16_MAX) return false;
     const auto generation = generation_;
@@ -212,17 +218,14 @@ bool NativeUart::send_message_blocking(uint16_t endpoint, const Bytes& data) {
         const Bytes payload(message.begin() + offset, message.begin() + end);
         waiting_ack_ = tx_seq_;
         for (unsigned attempt = 0; waiting_ack_ && attempt < 3; ++attempt) {
-            if (!send_packet((tx_seq_ << 3) | data_type, payload)) return false;
+            if (!send_packet((tx_seq_ << 3) | data_type, payload)) return abandon();
             const auto deadline = Clock::now() + std::chrono::milliseconds(600);
             while (waiting_ack_ && Clock::now() < deadline) {
-                if (!poll_uart(25)) return false;
+                if (!poll_uart(25)) return abandon();
             }
             if (generation != generation_) return false;
         }
-        if (waiting_ack_) {
-            reset();
-            return false;
-        }
+        if (waiting_ack_) return abandon();
     }
     return true;
 }

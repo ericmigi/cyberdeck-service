@@ -28,6 +28,7 @@ private:
     using Clock = std::chrono::steady_clock;
     enum class State { RequestSent, PeerRequested, Open };
     bool reset();
+    bool abandon();
     bool service_timer();
     bool send_probe();
     bool send_packet(uint8_t header, const Bytes& payload = {});
