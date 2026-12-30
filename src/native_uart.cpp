@@ -187,9 +187,15 @@ bool NativeUart::poll_uart(int timeout_ms, int wake_fd) {
     if (n == 0) return false;
     for (ssize_t i = 0; i < n; ++i) {
         if (!bytes[i]) {
-            if (!discard_frame_ && !frame_.empty() && !receive_packet(decode(frame_))) return false;
+            const bool deliver = !discard_frame_ && !frame_.empty();
+            const auto packet = deliver ? decode(frame_) : Bytes{};
             frame_.clear();
             discard_frame_ = false;
+            if (deliver && !receive_packet(packet)) {
+                // The rest of this read is lost: skip what remains of a frame it cut short.
+                discard_frame_ = i + 1 < n && bytes[n - 1];
+                return false;
+            }
         } else if (!discard_frame_) {
             if (frame_.size() == max_encoded) discard_frame_ = true;
             else frame_.push_back(bytes[i]);

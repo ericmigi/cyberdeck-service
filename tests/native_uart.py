@@ -147,9 +147,7 @@ class NativeUARTTest(unittest.TestCase):
         client.send(request[:-1])
         self.assertEqual(client.recv(128), b"ERROR 123 id-conflict")
 
-    def test_net_result_send_timeout_restarts_the_link(self):
-        client = self.result_client()
-        self.handshake()
+    def stall_daemon_writes(self):
         # Fill the daemon's side of the UART so that its next write times out.
         # The kernel moves queued bytes on in the background, which makes room again for a while.
         os.set_blocking(self.slave, False)
@@ -162,12 +160,36 @@ class NativeUARTTest(unittest.TestCase):
                 except BlockingIOError:
                     full += 1
                     time.sleep(.01)
-        client.send(struct.pack("!IH", 7, 200))
-        time.sleep(.7)
+
+    def drain(self):
         os.set_blocking(self.master, False)
         with self.assertRaises(BlockingIOError):
             while True:
                 os.read(self.master, 65536)
+        self.buffer = b""
+
+    def test_net_result_send_timeout_restarts_the_link(self):
+        client = self.result_client()
+        self.handshake()
+        self.stall_daemon_writes()
+        client.send(struct.pack("!IH", 7, 200))
+        time.sleep(.7)
+        self.drain()
+        self.assertEqual(self.frame(), b"\x02\x01")
+
+    def test_failed_reply_does_not_replay_the_frame(self):
+        client = self.result_client()
+        self.handshake()
+        client.send(struct.pack("!IH", 7, 200))
+        self.assertEqual(self.frame()[:1], b"\x08")
+        # The daemon waits for the ACK; its answer to this reset request times out instead.
+        self.stall_daemon_writes()
+        self.send(2, b"\x01")
+        time.sleep(1.2)
+        self.drain()
+        self.assertEqual(self.frame(), b"\x02\x01")
+        # A frame boundary alone must not deliver that reset request again.
+        os.write(self.master, b"\0")
         self.assertEqual(self.frame(), b"\x02\x01")
 
     def test_net_result_expires_when_no_radio_appears(self):
